@@ -32,7 +32,7 @@ class RecommendationReasonAgent(BaseAgent):
             name="recommendation_reason",
             timeout=settings.agent_timeout_marketing_copy,
         )
-        self.llm = build_chat_openai(temperature=0.55, max_tokens=1536)
+        self.llm = build_chat_openai(temperature=1, max_tokens=1536)
 
     async def _execute(self, **kwargs: Any) -> RecommendationReasonResult:
         profile: StudentProfile | None = kwargs.get("student_profile")

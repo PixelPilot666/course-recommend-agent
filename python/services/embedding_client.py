@@ -38,6 +38,71 @@ class LocalDeterministicEmbeddingClient(EmbeddingClient):
         return [v / norm for v in vector]
 
 
+class OpenAICompatibleEmbeddingClient(EmbeddingClient):
+    """OpenAI-compatible embedding client (works with DashScope compatible-mode, etc.)."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        dimension: int,
+        base_url: str,
+        batch_size: int = 20,
+        timeout_seconds: float = 30.0,
+        verify_ssl: bool = True,
+    ):
+        if not api_key.strip():
+            raise ValueError("ECOM_EMBEDDING_API_KEY is required for dashscope_multimodal")
+        if not model.strip():
+            raise ValueError("ECOM_EMBEDDING_MODEL is required for dashscope_multimodal")
+        self.api_key = api_key
+        self.model = model
+        self.dimension = dimension
+        self.endpoint = f"{base_url.strip().rstrip('/')}/embeddings"
+        self.batch_size = max(1, batch_size)
+        self.timeout_seconds = timeout_seconds
+        self.verify_ssl = verify_ssl
+
+    def embed_text(self, text: str) -> list[float]:
+        return self.embed_texts([text])[0]
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), self.batch_size):
+            batch = texts[start : start + self.batch_size]
+            vectors.extend(self._embed_batch(batch))
+        return vectors
+
+    def _embed_batch(self, texts: list[str]) -> list[list[float]]:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "input": [text.strip() or " " for text in texts],
+            "dimensions": self.dimension,
+        }
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        with httpx.Client(timeout=self.timeout_seconds, verify=self.verify_ssl) as client:
+            response = client.post(self.endpoint, headers=headers, json=payload)
+            response.raise_for_status()
+            data = response.json()
+
+        embeddings = data.get("data", [])
+        if len(embeddings) != len(texts):
+            raise RuntimeError(
+                f"Embedding response size mismatch: expected {len(texts)}, got {len(embeddings)}"
+            )
+        embeddings.sort(key=lambda item: item.get("index", 0))
+        vectors = [item["embedding"] for item in embeddings]
+        for vector in vectors:
+            if len(vector) != self.dimension:
+                raise RuntimeError(
+                    f"Embedding dimension mismatch: expected {self.dimension}, got {len(vector)}"
+                )
+        return vectors
+
+
 class DashScopeMultimodalEmbeddingClient(EmbeddingClient):
     """DashScope multimodal embedding client for real third-party vectors."""
 
@@ -122,7 +187,7 @@ def build_embedding_client() -> EmbeddingClient:
     if provider == "local":
         return LocalDeterministicEmbeddingClient(dimension=settings.embedding_dimension)
     if provider == "dashscope_multimodal":
-        return DashScopeMultimodalEmbeddingClient(
+        return OpenAICompatibleEmbeddingClient(
             api_key=settings.embedding_api_key,
             model=settings.embedding_model,
             dimension=settings.embedding_dimension,
